@@ -31,6 +31,14 @@ constexpr DWORD kWindowExStyle = 0;
 constexpr UINT_PTR kTimerRefresh = 1;
 constexpr UINT kRefreshIntervalMs = 250;
 
+// 通知区域（系统托盘）
+constexpr UINT kTrayIconId = 1;
+constexpr UINT WM_TRAYICON = WM_APP + 100;   // 避开 KeyboardHook 用的 WM_APP 消息
+
+// 托盘右键菜单项
+constexpr UINT kTrayMenuOpen = 1;
+constexpr UINT kTrayMenuExit = 2;
+
 // 配色
 constexpr COLORREF kWindowBackground = RGB(244, 245, 247);
 constexpr COLORREF kCardBackground = RGB(255, 255, 255);
@@ -188,6 +196,18 @@ LRESULT MainWindow::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
             ToggleRunning();
             return 0;
 
+        case WM_TRAYICON:
+            OnTrayIconMessage(lParam);
+            return 0;
+
+        case WM_SIZE:
+            if (wParam == SIZE_MINIMIZED) {
+                // 最小化 -> 收进通知区域，并从任务栏隐藏
+                HideToTray();
+                return 0;
+            }
+            break;
+
         case WM_ERASEBKGND:
             return 1;  // 背景在 WM_PAINT 里一次画完
 
@@ -256,6 +276,165 @@ LRESULT MainWindow::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
     }
 
     return DefWindowProcW(hwnd_, msg, wParam, lParam);
+}
+
+// ---------------------------------------------------------------------------
+// 通知区域（系统托盘）
+// ---------------------------------------------------------------------------
+
+namespace {
+
+// 把 std::wstring 安全地拷进定长 wchar 数组（NOTIFYICONDATAW 的字段）
+void CopyToFixedWchar(wchar_t* dest, size_t count, const std::wstring& src) {
+    if (dest == nullptr || count == 0) {
+        return;
+    }
+    const size_t n = std::min(count - 1, src.size());
+    std::copy_n(src.data(), n, dest);
+    dest[n] = L'\0';
+}
+
+}  // namespace
+
+void MainWindow::InitTrayIcon() {
+    if (trayIconAdded_) {
+        return;
+    }
+
+    // 托盘用 16x16 图标，取不到就退回默认尺寸
+    if (trayIcon_ == nullptr) {
+        trayIcon_ = (HICON)LoadImageW(instance_, MAKEINTRESOURCEW(IDI_APPICON), IMAGE_ICON,
+                                      16, 16, LR_DEFAULTCOLOR);
+    }
+    if (trayIcon_ == nullptr) {
+        trayIcon_ = LoadIconW(instance_, MAKEINTRESOURCEW(IDI_APPICON));
+    }
+
+    NOTIFYICONDATAW nid{};
+    nid.cbSize = sizeof(nid);
+    nid.hWnd = hwnd_;
+    nid.uID = kTrayIconId;
+    nid.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP | NIF_SHOWTIP;
+    nid.uCallbackMessage = WM_TRAYICON;
+    nid.hIcon = trayIcon_;
+    CopyToFixedWchar(nid.szTip, ARRAYSIZE(nid.szTip), L"BetterYuanshen · 自动剧情");
+
+    trayIconAdded_ = Shell_NotifyIconW(NIM_ADD, &nid) != FALSE;
+    if (!trayIconAdded_) {
+        LOG_ERROR(Format(L"添加通知区域图标失败，错误码 %lu", GetLastError()));
+    }
+}
+
+void MainWindow::RemoveTrayIcon() {
+    if (!trayIconAdded_) {
+        return;
+    }
+    NOTIFYICONDATAW nid{};
+    nid.cbSize = sizeof(nid);
+    nid.hWnd = hwnd_;
+    nid.uID = kTrayIconId;
+    Shell_NotifyIconW(NIM_DELETE, &nid);
+    trayIconAdded_ = false;
+
+    if (trayIcon_ != nullptr) {
+        DestroyIcon(trayIcon_);
+        trayIcon_ = nullptr;
+    }
+}
+
+void MainWindow::UpdateTrayTip() {
+    if (!trayIconAdded_) {
+        return;
+    }
+
+    std::wstring tip = L"BetterYuanshen · ";
+    tip += engine_.IsRunning() ? L"运行中" : L"已停止";
+
+    NOTIFYICONDATAW nid{};
+    nid.cbSize = sizeof(nid);
+    nid.hWnd = hwnd_;
+    nid.uID = kTrayIconId;
+    nid.uFlags = NIF_TIP;
+    CopyToFixedWchar(nid.szTip, ARRAYSIZE(nid.szTip), tip);
+    Shell_NotifyIconW(NIM_MODIFY, &nid);
+}
+
+void MainWindow::ShowTrayBalloon(const std::wstring& title, const std::wstring& text) {
+    if (!trayIconAdded_) {
+        return;
+    }
+
+    NOTIFYICONDATAW nid{};
+    nid.cbSize = sizeof(nid);
+    nid.hWnd = hwnd_;
+    nid.uID = kTrayIconId;
+    nid.uFlags = NIF_INFO;
+    nid.dwInfoFlags = NIIF_INFO;
+    CopyToFixedWchar(nid.szInfoTitle, ARRAYSIZE(nid.szInfoTitle), title);
+    CopyToFixedWchar(nid.szInfo, ARRAYSIZE(nid.szInfo), text);
+    Shell_NotifyIconW(NIM_MODIFY, &nid);
+}
+
+void MainWindow::HideToTray() {
+    hiddenToTray_ = true;
+    ShowWindow(hwnd_, SW_HIDE);
+}
+
+void MainWindow::RestoreFromTray() {
+    hiddenToTray_ = false;
+    ShowWindow(hwnd_, SW_SHOWNORMAL);
+    SetForegroundWindow(hwnd_);
+}
+
+void MainWindow::OnTrayIconMessage(LPARAM lParam) {
+    switch (LOWORD(lParam)) {
+        case WM_LBUTTONDBLCLK:
+        case WM_LBUTTONUP:
+            RestoreFromTray();
+            break;
+        case WM_RBUTTONUP:
+            ShowTrayContextMenu();
+            break;
+        default:
+            break;
+    }
+}
+
+void MainWindow::ShowTrayContextMenu() {
+    HMENU menu = CreatePopupMenu();
+    if (menu == nullptr) {
+        return;
+    }
+
+    AppendMenuW(menu, MF_STRING, IDC_BTN_START_STOP,
+                engine_.IsRunning() ? L"停止自动剧情" : L"启动自动剧情");
+    AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+    AppendMenuW(menu, MF_STRING, kTrayMenuOpen, L"打开窗口");
+    AppendMenuW(menu, MF_STRING, kTrayMenuExit, L"退出");
+
+    POINT cursor{};
+    GetCursorPos(&cursor);
+
+    // 弹出菜单前必须先把窗口置前，否则点别处菜单不会消失
+    SetForegroundWindow(hwnd_);
+
+    const int cmd = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_NONOTIFY,
+                                   cursor.x, cursor.y, 0, hwnd_, nullptr);
+    DestroyMenu(menu);
+
+    switch (cmd) {
+        case IDC_BTN_START_STOP:
+            ToggleRunning();
+            break;
+        case kTrayMenuOpen:
+            RestoreFromTray();
+            break;
+        case kTrayMenuExit:
+            DestroyWindow(hwnd_);
+            break;
+        default:
+            break;
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -365,6 +544,10 @@ void MainWindow::OnCreate() {
     SyncConfigToUi();
 
     hotkey_.Install(hwnd_, WM_APP_HOTKEY_TOGGLE);
+
+    // 通知区域图标常驻，气泡通知与最小化到托盘都依赖它
+    InitTrayIcon();
+    UpdateTrayTip();
 
     SetTimer(hwnd_, kTimerRefresh, kRefreshIntervalMs, nullptr);
     RefreshState();
@@ -713,7 +896,16 @@ void MainWindow::ToggleRunning() {
     } else {
         engine_.Start();
     }
-    LOG_INFO(std::wstring(L"自动剧情已") + (engine_.IsRunning() ? L"启动" : L"停止"));
+
+    const bool running = engine_.IsRunning();
+    LOG_INFO(std::wstring(L"自动剧情已") + (running ? L"启动" : L"停止"));
+
+    // 气泡通知：窗口收进通知区域后看不到按钮颜色变化，需要有明确反馈。
+    // 通过 F12、界面按钮、托盘菜单三种方式切换都会走到这里。
+    ShowTrayBalloon(running ? L"自动剧情已启动" : L"自动剧情已停止",
+                    running ? L"按 F12 可随时停止" : L"按 F12 可再次启动");
+    UpdateTrayTip();
+
     RefreshState();
 }
 
@@ -774,6 +966,7 @@ void MainWindow::OnDestroy() {
     KillTimer(hwnd_, kTimerRefresh);
     hotkey_.Uninstall();
     engine_.Stop();
+    RemoveTrayIcon();
     LOG_INFO(L"程序退出");
 }
 

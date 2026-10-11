@@ -47,6 +47,22 @@ private:
     void OnDpiChanged(UINT newDpi, const RECT* suggested);
     void OnDestroy();
 
+    // ---- 通知区域（系统托盘）----
+    void InitTrayIcon();
+    void RemoveTrayIcon();
+    void UpdateTrayTip();
+
+    // 气泡通知（标题 + 正文）
+    void ShowTrayBalloon(const std::wstring& title, const std::wstring& text);
+
+    // 托盘图标的鼠标事件与右键菜单
+    void OnTrayIconMessage(LPARAM lParam);
+    void ShowTrayContextMenu();
+
+    // 最小化时收进托盘并从任务栏隐藏；还原时相反
+    void HideToTray();
+    void RestoreFromTray();
+
     int Dp(int value) const;
 
     // 按当前 DPI 创建/重建字体
@@ -144,6 +160,11 @@ private:
     // 启动/停止按钮上次绘制的状态：-1 未知、0 停止、1 运行。
     // 只在状态真正变化时重绘，否则 250ms 定时器刷新会让按钮一直闪。
     int lastButtonState_ = -1;
+
+    // 通知区域图标
+    HICON trayIcon_ = nullptr;
+    bool trayIconAdded_ = false;
+    bool hiddenToTray_ = false;
 };
 
 }  // namespace bys
