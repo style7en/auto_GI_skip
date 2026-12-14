@@ -111,6 +111,9 @@ private:
     // 强制布局 DPI（0 表示按窗口所在显示器自动取值）
     UINT forcedDpi_ = 0;
 
+    // 离屏渲染模式（--render-ui）：不启动引擎、正常显示窗口、关闭即销毁
+    bool offscreen_ = false;
+
     // 实际使用的窗口样式。离屏渲染时用 WS_POPUP（无标题栏边框），
     // 这样客户区尺寸与请求值完全相等，渲染结果才能精确反映布局。
     DWORD style_ = 0;

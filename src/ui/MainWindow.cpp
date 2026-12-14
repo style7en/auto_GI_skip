@@ -111,6 +111,7 @@ bool MainWindow::RegisterWindowClass(HINSTANCE instance) {
 bool MainWindow::Create(HINSTANCE instance, bool offscreen, UINT forcedDpi) {
     instance_ = instance;
     forcedDpi_ = forcedDpi;
+    offscreen_ = offscreen;
 
     // 离屏渲染用无边框窗口：客户区尺寸 == 窗口尺寸，
     // 避免非客户区按显示器 DPI 渲染、而我们按 forcedDpi 计算造成的偏差
@@ -133,8 +134,13 @@ bool MainWindow::Create(HINSTANCE instance, bool offscreen, UINT forcedDpi) {
         return false;
     }
 
-    ShowWindow(hwnd_, offscreen ? SW_SHOWNOACTIVATE : SW_SHOW);
-    UpdateWindow(hwnd_);
+    if (offscreen) {
+        ShowWindow(hwnd_, SW_SHOWNOACTIVATE);
+        UpdateWindow(hwnd_);
+    } else {
+        // 正常启动不显示窗口，直接收进通知区域（OnCreate 里会自动启动自动剧情）
+        hiddenToTray_ = true;
+    }
     return true;
 }
 
@@ -263,7 +269,13 @@ LRESULT MainWindow::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
         }
 
         case WM_CLOSE:
-            DestroyWindow(hwnd_);
+            // 关闭按钮 / Alt+F4：收进通知区域而不是退出。
+            // 退出只走托盘右键菜单（直接 DestroyWindow，不经过这里）。
+            if (offscreen_) {
+                DestroyWindow(hwnd_);
+            } else {
+                HideToTray();
+            }
             return 0;
 
         case WM_DESTROY:
@@ -551,6 +563,12 @@ void MainWindow::OnCreate() {
 
     SetTimer(hwnd_, kTimerRefresh, kRefreshIntervalMs, nullptr);
     RefreshState();
+
+    // 启动即自动开始自动剧情（离屏渲染只画界面，不跑引擎）。
+    // 窗口此时收在托盘里，气泡通知是唯一的启动反馈。
+    if (!offscreen_) {
+        ToggleRunning();
+    }
 }
 
 void MainWindow::CreateControls() {

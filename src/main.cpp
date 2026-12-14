@@ -55,10 +55,12 @@ bool HasFlag(const std::vector<std::wstring>& args, const wchar_t* flag) {
 // 以管理员身份重新启动
 // ---------------------------------------------------------------------------
 
-void RelaunchAsAdministrator() {
+// 返回 true 表示新进程已启动（调用方应退出）；
+// 用户在 UAC 里拒绝时 ShellExecuteEx 失败，返回 false。
+bool RelaunchAsAdministrator() {
     wchar_t path[MAX_PATH * 2] = {};
     if (GetModuleFileNameW(nullptr, path, MAX_PATH * 2) == 0) {
-        return;
+        return false;
     }
 
     SHELLEXECUTEINFOW info{};
@@ -67,7 +69,11 @@ void RelaunchAsAdministrator() {
     info.lpVerb = L"runas";
     info.lpFile = path;
     info.nShow = SW_SHOWNORMAL;
-    ShellExecuteExW(&info);
+    const BOOL ok = ShellExecuteExW(&info);
+    if (info.hProcess != nullptr) {
+        CloseHandle(info.hProcess);
+    }
+    return ok != FALSE;
 }
 
 // ---------------------------------------------------------------------------
@@ -539,20 +545,16 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, LPWSTR, int) {
     }
 
     // ---- 需要管理员权限 ----
+    // 打开即自动请求：未提权时直接触发 UAC 重新启动，不再弹确认框。
+    // （正式版清单已是 requireAdministrator，走到这里的通常是开发版。）
+    // 用户在 UAC 里拒绝则继续以当前权限运行，只是向提权游戏发输入会被拦截。
     bool skipElevationCheck = HasFlag(args, L"--no-elevation-check");
     if (!skipElevationCheck && !bys::WindowFinder::IsCurrentProcessElevated()) {
-        int choice = MessageBoxW(
-            nullptr,
-            L"本程序需要管理员权限才能向游戏发送模拟输入。\n\n"
-            L"如果游戏以管理员身份运行而本程序没有提权，点击游戏将没有任何反应。\n\n"
-            L"是否以管理员身份重新启动？",
-            L"需要管理员权限", MB_YESNO | MB_ICONWARNING);
-
-        if (choice == IDYES) {
-            RelaunchAsAdministrator();
+        if (RelaunchAsAdministrator()) {
+            CoUninitialize();
+            return 0;
         }
-        CoUninitialize();
-        return 0;
+        LOG_WARN(L"用户取消了管理员权限请求，以当前权限继续运行（若游戏提权，输入会被系统拦截）");
     }
 
     bool elevated = bys::WindowFinder::IsCurrentProcessElevated();
